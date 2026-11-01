@@ -60,7 +60,7 @@
 							<text class="t-dim">无图</text>
 						</view>
 						<text class="t-main home-history-name">{{item.name}}</text>
-						<text class="t-dim home-history-ep">{{item.episodeName}}</text>
+						<text class="t-dim home-history-ep">{{historyEps[idx]}}</text>
 					</view>
 				</view>
 			</view>
@@ -78,17 +78,33 @@
 	import { HistoryItem } from '../../types/model.uts'
 	import { getHistory } from '../../api/store.uts'
 	import { isVideoSiteUrl } from '../../api/config.uts'
+	import { formatTime } from '../../utils/format.uts'
 
 	const keyword = ref('')
 	const history = ref<Array<HistoryItem>>(new Array<HistoryItem>())
+	const historyEps = ref<Array<string>>(new Array<string>())
 
 	onLoad(() => {
-		history.value = getHistory().slice(0, 8)
+		refreshHistory()
 	})
 
 	onPageShow(() => {
-		history.value = getHistory().slice(0, 8)
+		refreshHistory()
 	})
+
+	// 首页只展示最近 8 条，副标题带上上次看到的时间点
+	const refreshHistory = () => {
+		const arr = getHistory().slice(0, 8)
+		history.value = arr
+		const eps : Array<string> = new Array<string>()
+		for (let i = 0; i < arr.length; i++) {
+			const item = arr[i]
+			let text = item.episodeName
+			if (item.position > 30) text += ` · ${formatTime(item.position)}`
+			eps.push(text)
+		}
+		historyEps.value = eps
+	}
 
 	const fillHot = (kw : string) => {
 		uni.navigateTo({ url: `/pages/search/search?kw=${encodeURIComponent(kw)}` })
@@ -128,8 +144,9 @@
 		if (item.playMode == 'parse') {
 			uni.navigateTo({ url: `/pages/parse/parse?url=${encodeURIComponent(item.episodeUrl)}&name=${encodeURIComponent(item.name)}` })
 		} else {
+			// 原资源站 + 原线路 + 上次观看时间点，播放页自动续播
 			uni.navigateTo({
-				url: `/pages/player/player?api=${encodeURIComponent(item.sourceApi)}&id=${item.vodId}&ep=${item.episodeIndex}`
+				url: `/pages/player/player?api=${encodeURIComponent(item.sourceApi)}&id=${item.vodId}&ep=${item.episodeIndex}&flag=${encodeURIComponent(item.flag)}&pos=${Math.floor(item.position)}`
 			})
 		}
 	}

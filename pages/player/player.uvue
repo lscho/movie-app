@@ -15,6 +15,11 @@
 				@click="openCastPanel">
 				<text :class="casting ? 't-accent' : 't-sub'">{{casting ? '投屏中' : '投屏'}}</text>
 			</view>
+			<!-- 快速切下一集：单集影片不显示，最后一集时置灰 -->
+			<view :class="hasNext ? 'player-next' : 'player-next player-next-disabled'" hover-class="focusable-hover"
+				@click="playNextEp" v-if="episodes.length > 1">
+				<text :class="hasNext ? 't-accent' : 't-dim'">下一集</text>
+			</view>
 			<view class="player-switch" hover-class="chip-hover" @click="switchNextSource" v-if="sources.length > 1">
 				<text class="t-accent">换源</text>
 			</view>
@@ -28,7 +33,7 @@
 				<text class="t-accent player-cast-card-title flex1">正在投屏到 {{castDeviceName}}</text>
 				<text class="t-dim">{{castProgressText}}</text>
 			</view>
-			<text class="cast-ended-tip" v-if="castEnded">本集已播完，请回手机选择下一集</text>
+			<text class="cast-ended-tip" v-if="castEnded">本集已播完，点上方「下一集」继续播放</text>
 		</view>
 
 		<!-- 播放器：拿到真实地址后才创建组件，避免空src初始化与早赋值竞态 -->
@@ -165,7 +170,7 @@
 	import { HistoryItem } from '../../types/model.uts'
 
 	import { fetchVod } from '../../api/vod.uts'
-	import { pushHistory, saveProgress, getProgress } from '../../api/store.uts'
+	import { pushHistory, saveProgress, getProgress, updateHistoryProgress } from '../../api/store.uts'
 
 	// DLNA 投屏插件：电视自己拉流，手机只下发地址与控制指令
 	import {
@@ -192,7 +197,10 @@
 	let vodId = ''
 	let vodKey = ''
 	let wantEp = 0
+	let wantFlag = ''            // 历史记录里的线路标识：用于恢复原来的渠道
+	let wantPos = 0.0            // 历史记录里的观看时间点：用于直接续播
 	let seekTo = -1.0
+	let currentStartPos = 0.0    // 本次起播的续播位置（写入历史用）
 	let lastSave = 0
 	let pendingSeek = false
 	let autoSwitching = false   // 正在自动换线路中
@@ -218,6 +226,7 @@
 	let castTimer = -1                   // 状态轮询定时器
 	let castProgressDragging = false     // 进度条拖动中（拖动期间不被轮询覆盖）
 	let castVolumeDragging = false       // 音量条拖动中
+	let castLastSave = 0                 // 投屏进度上次回写历史的时间
 
 	const episodes = computed((): Array<Episode> => {
 		const v = vod.value
@@ -230,6 +239,11 @@
 		const eps = episodes.value
 		if (eps.length == 0) return ''
 		return eps[epIdx.value].name
+	})
+
+	// 是否还有下一集（最后一集时按钮置灰）
+	const hasNext = computed((): boolean => {
+		return epIdx.value + 1 < episodes.value.length
 	})
 
 	const curSrcLabel = computed((): string => {
@@ -286,6 +300,9 @@
 		wantEp = Number(options['ep'] ?? '0')
 		const s = options['src'] ?? '0'
 		srcIdx.value = Number(s)
+		// 历史续播：flag=上次线路，pos=上次观看时间点
+		wantFlag = decodeURIComponent(options['flag'] ?? '')
+		wantPos = Number(options['pos'] ?? '0')
 		vodKey = `${apiBase}|${vodId}`
 		statusBarH.value = uni.getWindowInfo().statusBarHeight
 		loadData()
@@ -302,7 +319,9 @@
 	})
 
 	onUnload(() => {
-		// 页面退出：停扫描、停轮询。不断开设备——电视继续播放，手机侧随时可以关闭
+		// 页面退出：先落一次进度，保证历史时间点尽量新；再停扫描、停轮询。
+		// 不断开投屏设备——电视继续播放，手机侧随时可以关闭
+		saveCurrentState()
 		stopScan()
 		stopCastTimer()
 	})
@@ -341,25 +360,49 @@
 			vodPic.value = v.pic
 			remark.value = v.remark
 			typeName.value = v.typeName
+			// 恢复历史记录里的线路（按 flag 匹配，避免线路顺序变化导致选错）
+			if (wantFlag.length > 0) {
+				const fi = findSourceIndexByFlag(wantFlag)
+				if (fi >= 0) srcIdx.value = fi
+			}
 			if (srcIdx.value >= v.sources.length) srcIdx.value = 0
 			if (wantEp >= episodes.value.length) wantEp = 0
 			epIdx.value = wantEp
-			startPlay(wantEp, true)
+			startPlay(wantEp, true, wantPos)
 		})
 	}
 
-	const startPlay = (ep : number, fromProgress : boolean) => {
+	// 按线路标识找索引；找不到返回 -1（线路可能已从资源站消失）
+	const findSourceIndexByFlag = (flag : string) : number => {
+		const v = vod.value
+		if (v == null) return -1
+		for (let i = 0; i < v.sources.length; i++) {
+			if (v.sources[i].flag == flag) return i
+		}
+		return -1
+	}
+
+	const startPlay = (ep : number, fromProgress : boolean, fixedPos : number) => {
 		const v = vod.value
 		if (v == null || v.sources.length == 0) return
 		const eps = v.sources[srcIdx.value].episodes
 		if (ep >= eps.length) return
 		epIdx.value = ep
 		seekTo = -1.0
+		currentStartPos = 0.0
 		let url = eps[ep].url
 		if (fromProgress) {
+			// 从历史点进来时 fixedPos 最准；没有则回落到本地进度记录
+			let pos = fixedPos
+			let dur = 0.0
 			const p = getProgress(vodKey, ep)
-			if (p != null && p.position > 30 && (p.duration <= 0 || p.position < p.duration - 60)) {
-				seekTo = p.position
+			if (p != null) {
+				dur = p.duration
+				if (p.position > pos) pos = p.position
+			}
+			if (pos > 30 && (dur <= 0 || pos < dur - 60)) {
+				seekTo = pos
+				currentStartPos = pos
 			}
 		}
 		// 同一地址重试时加时间戳强制重载（不采用清空src的方式，避免原生播放器快速重建引发崩溃）
@@ -388,6 +431,9 @@
 		item.episodeUrl = epUrl
 		item.flag = v.sources[srcIdx.value].flag
 		item.playMode = 'vod'
+		// 记录本次起播的续播位置；播放中由 onTimeUpdate 持续更新
+		item.position = currentStartPos
+		item.duration = 0
 		item.updateTime = Date.now()
 		pushHistory(item)
 	}
@@ -421,10 +467,11 @@
 			return
 		}
 		const now = Date.now()
-		// 每5秒保存一次进度
+		// 每5秒保存一次进度（本地进度 + 历史时间点）
 		if (now - lastSave > 5000) {
 			lastSave = now
 			saveProgress(vodKey, epIdx.value, e.detail.currentTime, e.detail.duration)
+			updateHistoryProgress(vodKey, e.detail.currentTime, e.detail.duration)
 		}
 	}
 
@@ -439,7 +486,23 @@
 		const eps = episodes.value
 		if (epIdx.value + 1 < eps.length) {
 			uni.showToast({ title: '自动播放下一集', icon: 'none' })
-			startPlay(epIdx.value + 1, false)
+			startPlay(epIdx.value + 1, false, -1.0)
+		}
+	}
+
+	// 退出播放页时立刻回写一次进度，保证历史时间点尽量新（不必等下一个 5 秒）
+	const saveCurrentState = () => {
+		if (casting.value) {
+			// 投屏模式本地播放器是暂停的，历史时间点要取电视端的进度
+			if (castDur.value > 1 && castSliderPos.value > 0) {
+				saveProgress(vodKey, epIdx.value, castSliderPos.value, castDur.value)
+				updateHistoryProgress(vodKey, castSliderPos.value, castDur.value)
+			}
+			return
+		}
+		if (curDur > 1 && curPos > 0) {
+			saveProgress(vodKey, epIdx.value, curPos, curDur)
+			updateHistoryProgress(vodKey, curPos, curDur)
 		}
 	}
 
@@ -468,7 +531,7 @@
 		autoSwitching = true
 		uni.showToast({ title: `「${v.sources[srcIdx.value].label}」失败，切换到${v.sources[next].label}`, icon: 'none' })
 		srcIdx.value = next
-		startPlay(epIdx.value, false)
+		startPlay(epIdx.value, false, -1.0)
 	}
 
 	// 找一条没试过的线路，返回索引；没有返回 -1
@@ -491,13 +554,26 @@
 			castSwitchEp(i)
 			return
 		}
-		startPlay(i, true)
+		// 切集前先落一次进度，避免刚开播就切走丢失时间点
+		saveCurrentState()
+		startPlay(i, true, -1.0)
+	}
+
+	// 顶栏「下一集」：投屏中走 castSwitchEp，本地播放走 switchEp
+	const playNextEp = () => {
+		if (episodes.value.length == 0) return
+		if (!hasNext.value) {
+			uni.showToast({ title: '已经是最后一集', icon: 'none' })
+			return
+		}
+		switchEp(epIdx.value + 1)
 	}
 
 	const switchSource = (i : number) => {
 		const v = vod.value
 		if (v == null) return
-		// 手动换线路：重置自动换线记录
+		// 手动换线路：重置自动换线记录；换线前先落一次进度
+		saveCurrentState()
 		triedSrc = []
 		autoSwitching = false
 		srcIdx.value = i
@@ -507,7 +583,7 @@
 			castSwitchEp(ep)
 			return
 		}
-		startPlay(ep, false)
+		startPlay(ep, false, -1.0)
 	}
 
 	const switchNextSource = () => {
@@ -673,6 +749,7 @@
 		castDur.value = 0
 		castProgressDragging = false
 		castVolumeDragging = false
+		castLastSave = 0
 		if (playUrl.value.length > 0) {
 			ensureContext()
 			videoContext!.pause()
@@ -710,6 +787,14 @@
 				castDur.value = curDur   // 电视没给时长时用本地元数据兜底
 			}
 			if (!castVolumeDragging) castVolume.value = Math.floor(status.volume)
+			// 投屏进度也要回写历史：退出播放页后可从上次看的点继续投/续播
+			const now = Date.now()
+			const effDur = status.duration > 0 ? status.duration : castDur.value
+			if (now - castLastSave > 5000 && effDur > 1 && status.position > 0) {
+				castLastSave = now
+				saveProgress(vodKey, epIdx.value, status.position, effDur)
+				updateHistoryProgress(vodKey, status.position, effDur)
+			}
 		})
 	}
 
@@ -797,7 +882,7 @@
 			targetUrl = eps[epIdx.value].url
 		}
 		if (targetUrl.length == 0 || playUrl.value.length == 0 || targetUrl != playUrl.value) {
-			startPlay(epIdx.value, true)
+			startPlay(epIdx.value, true, -1.0)
 			return
 		}
 		ensureContext()
@@ -811,8 +896,11 @@
 	const castSwitchEp = (i : number) => {
 		const eps = episodes.value
 		if (i < 0 || i >= eps.length) return
+		// 切集前先落一次当前集的投屏进度
+		saveCurrentState()
 		epIdx.value = i
 		seekTo = -1.0
+		currentStartPos = 0.0
 		castPlayed.value = false
 		castStatus.value = null
 		castSliderPos.value = 0
@@ -909,6 +997,21 @@
 
 	.player-cast-active {
 		background-color: #16304f;
+	}
+
+	/* 下一集按钮：最后一集时置灰 */
+	.player-next {
+		width: 120rpx;
+		height: 72rpx;
+		border-radius: 36rpx;
+		background-color: #16304f;
+		align-items: center;
+		justify-content: center;
+		margin-right: 12rpx;
+	}
+
+	.player-next-disabled {
+		background-color: #1e222b;
 	}
 
 	/* 投屏状态卡片（视频区域上方） */

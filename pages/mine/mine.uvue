@@ -35,7 +35,7 @@
 					</view>
 					<view class="flex1 mine-item-info" @click="continueItem(item)">
 						<text class="t-main">{{item.name}}</text>
-						<text class="t-dim mine-item-sub">看到 {{item.episodeName}} · {{item.flag}}</text>
+						<text class="t-dim mine-item-sub">{{historySubs[idx]}}</text>
 					</view>
 					<text class="t-dim mine-item-del" @click="delHistory(item.key)">删除</text>
 				</view>
@@ -104,9 +104,11 @@
 	import { getHistory, removeHistory, clearHistory, getFavorites,
 		getSources, saveSources, resetSources,
 		getParses, saveParses, resetParses } from '../../api/store.uts'
+	import { formatTime } from '../../utils/format.uts'
 
 	const tab = ref(0)
 	const history = ref<Array<HistoryItem>>(new Array<HistoryItem>())
+	const historySubs = ref<Array<string>>(new Array<string>())
 	const favorites = ref<Array<FavoriteItem>>(new Array<FavoriteItem>())
 	const sources = ref<Array<SourceApi>>(new Array<SourceApi>())
 	const parses = ref<Array<ParseApi>>(new Array<ParseApi>())
@@ -121,9 +123,27 @@
 
 	const refresh = () => {
 		history.value = getHistory()
+		refreshHistorySubs()
 		favorites.value = getFavorites()
 		sources.value = getSources()
 		parses.value = getParses()
+	}
+
+	// 历史副标题：看到第几集 + 上次看到的时间点 + 线路
+	const refreshHistorySubs = () => {
+		const arr = history.value
+		const subs : Array<string> = new Array<string>()
+		for (let i = 0; i < arr.length; i++) {
+			const item = arr[i]
+			let text = `看到 ${item.episodeName}`
+			if (item.position > 30) {
+				text += ` · ${formatTime(item.position)}`
+				if (item.duration > 30) text += ` / ${formatTime(item.duration)}`
+			}
+			if (item.flag.length > 0) text += ` · ${item.flag}`
+			subs.push(text)
+		}
+		historySubs.value = subs
 	}
 
 	const continueItem = (item : HistoryItem) => {
@@ -132,8 +152,9 @@
 				url: `/pages/parse/parse?url=${encodeURIComponent(item.episodeUrl)}&name=${encodeURIComponent(item.name)}`
 			})
 		} else {
+			// 带上原线路与观看时间点：播放页直接按原渠道从上次位置续播
 			uni.navigateTo({
-				url: `/pages/player/player?api=${encodeURIComponent(item.sourceApi)}&id=${item.vodId}&ep=${item.episodeIndex}`
+				url: `/pages/player/player?api=${encodeURIComponent(item.sourceApi)}&id=${item.vodId}&ep=${item.episodeIndex}&flag=${encodeURIComponent(item.flag)}&pos=${Math.floor(item.position)}`
 			})
 		}
 	}

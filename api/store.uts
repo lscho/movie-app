@@ -45,6 +45,20 @@ export function removeHistory(key : string) {
 	uni.setStorageSync(KEY_HISTORY, JSON.stringify(arr))
 }
 
+// 更新某条历史的观看时间点（不改变列表排序，供播放中定时回写）
+export function updateHistoryProgress(key : string, position : number, duration : number) {
+	let arr = getHistory()
+	for (let i = 0; i < arr.length; i++) {
+		if (arr[i].key == key) {
+			arr[i].position = position
+			arr[i].duration = duration
+			arr[i].updateTime = Date.now()
+			uni.setStorageSync(KEY_HISTORY, JSON.stringify(arr))
+			return
+		}
+	}
+}
+
 export function clearHistory() {
 	uni.removeStorageSync(KEY_HISTORY)
 }

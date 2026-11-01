@@ -1,0 +1,14 @@
+// 通用格式化工具
+
+// 秒 → mm:ss / h:mm:ss
+export function formatTime(sec : number) : string {
+	let s = Math.floor(sec)
+	if (s < 0) s = 0
+	const h = Math.floor(s / 3600)
+	const m = Math.floor((s % 3600) / 60)
+	const ss = s % 60
+	const mm = m < 10 ? `0${m}` : m.toString()
+	const sss = ss < 10 ? `0${ss}` : ss.toString()
+	if (h > 0) return `${h}:${mm}:${sss}`
+	return `${mm}:${sss}`
+}

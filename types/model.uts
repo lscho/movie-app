@@ -82,6 +82,8 @@ export class HistoryItem {
 	episodeUrl : string = ""      // m3u8 或 解析目标
 	flag : string = ""            // 线路标识
 	playMode : string = "vod"     // vod=直链播放 parse=解析播放
+	position : number = 0         // 上次播放到的时间点（秒）
+	duration : number = 0         // 上次播放的总时长（秒）
 	updateTime : number = 0
 	constructor() { }
 }
