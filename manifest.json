@@ -68,7 +68,18 @@
     },
     "app-harmony" : {
         "distribute" : {
-            "bundleName" : "com.example.chaochao"
+            "bundleName" : "com.example.chaochao",
+            "signingConfigs" : {
+                "default" : {
+                    "certpath" : "/Users/lscho/Library/Application Support/HBuilder X/extensions/launcher/agc-certs/1793371635768.cer",
+                    "keyAlias" : "debugKey",
+                    "keyPassword" : "0000001B83B682165C6F32592867D71429BD9215A9B11BD801B1D5A9E47E9051C34250438C2C3E2B5B0BE2",
+                    "profile" : "/Users/lscho/Library/Application Support/HBuilder X/extensions/launcher/agc-certs/1793371635768.p7b",
+                    "signAlg" : "SHA256withECDSA",
+                    "storeFile" : "/Users/lscho/Library/Application Support/HBuilder X/extensions/launcher/agc-certs/1793371635768.p12",
+                    "storePassword" : "0000001B83B682165C6F32592867D71429BD9215A9B11BD801B1D5A9E47E9051C34250438C2C3E2B5B0BE2"
+                }
+            }
         }
     },
     "web" : {

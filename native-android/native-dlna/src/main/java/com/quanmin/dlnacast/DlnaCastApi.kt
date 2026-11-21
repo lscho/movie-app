@@ -22,11 +22,17 @@ class DlnaCastApi private constructor() {
 
         // ------------------------------------------------------------ 扫描
 
-        /** 同步扫描，返回 JSON 数组：[{"name":..,"udn":..,"location":..}, ...] */
         @JvmStatic
-        fun scanBlocking(timeoutMs: Long): String {
-            return Json.devices(DlnaCast.scanBlocking(timeoutMs))
+        fun prepareScan(): Long = DlnaCast.prepareScan()
+
+        /** 同步扫描，返回包含 devices 数组的 JSON 对象。 */
+        @JvmStatic
+        fun scanBlocking(id: Long, timeoutMs: Long): String {
+            return Json.devices(DlnaCast.scanBlocking(id, timeoutMs))
         }
+
+        @JvmStatic
+        fun isCurrentScan(id: Long): Boolean = DlnaCast.isCurrentScan(id)
 
         @JvmStatic
         fun stopScan() {

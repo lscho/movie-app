@@ -70,7 +70,7 @@ internal class SsdpDiscovery(private val appContext: Context) {
      * @return 去重后的设备列表（按发现顺序）
      */
     fun scan(timeoutMs: Long): List<DlnaDevice> {
-        cancelled.set(false)
+        if (cancelled.get()) return emptyList()
         acquireMulticastLock()
 
         // location -> UDN 候选（收包阶段只记这个，不发 HTTP）
@@ -94,6 +94,7 @@ internal class SsdpDiscovery(private val appContext: Context) {
             }
         } finally {
             sockets?.closeAll()
+            activeSockets = null
             releaseMulticastLock()
         }
 
@@ -122,6 +123,9 @@ internal class SsdpDiscovery(private val appContext: Context) {
 
     // ---- 诊断信息（搜不到设备时定位问题用） ----
     private var diagIface: String = "none"
+    private var diagSent: Int = 0
+    private var diagSendErrors: Int = 0
+    private var diagLastSendError: String? = null
     private var diagPackets: Int = 0
     private var diagCandidates: Int = 0
     private var diagSecondary: Boolean = false
@@ -129,7 +133,8 @@ internal class SsdpDiscovery(private val appContext: Context) {
     /** 返回本次扫描的可读诊断：网卡、收到的包数、候选数等 */
     fun diagnostics(): String =
         "iface=$diagIface, multicastSocket1900=$diagSecondary, " +
-            "packets=$diagPackets, candidates=$diagCandidates"
+            "packets=$diagPackets, candidates=$diagCandidates, sent=$diagSent, sendErrors=$diagSendErrors" +
+            (diagLastSendError?.let { ", lastSendError=$it" } ?: "")
 
     // ---------------------------------------------------------------- sockets
 
@@ -293,7 +298,10 @@ internal class SsdpDiscovery(private val appContext: Context) {
     ) {
         try {
             socket.send(DatagramPacket(msg, msg.size, InetAddress.getByName(address), SSDP_PORT))
-        } catch (_: Exception) {
+            diagSent++
+        } catch (e: Exception) {
+            diagSendErrors++
+            diagLastSendError = e.message ?: e.javaClass.simpleName
             // 单个发送失败（如广播被禁用）不影响其他方式
         }
     }

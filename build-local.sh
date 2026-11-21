@@ -22,7 +22,8 @@ UNI_PROJECT="${UNI_PROJECT:-$SCRIPT_DIR}"
 ANDROID_PROJ="${ANDROID_PROJ:-$UNI_PROJECT/native-android}"
 # SDK 存放于系统应用支持目录（稳定、不易被误删）；可用 DCLOUD_SDK_ROOT 覆盖；缺失时自动下载
 SDK_ROOT="${DCLOUD_SDK_ROOT:-$HOME/Library/Application Support/QuanMinMovie/dcloud-sdk}"
-SDK_URL="https://web-ext-storage.dcloud.net.cn/uni-app-x/sdk/Android-Vapor/Android-uni-app-x-vapor-SDK@101163-5.26.zip"
+SDK_VERSION="5.34"
+SDK_URL="https://web-ext-storage.dcloud.net.cn/uni-app-x/sdk/Android-Vapor/Android-uni-app-x-vapor-SDK@101387-5.34.zip"
 HBX_CLI="${HBX_CLI:-/Applications/HBuilderX.app/Contents/MacOS/cli}"
 JBR_JAVA="${JBR_JAVA:-/Applications/Android Studio.app/Contents/jbr/Contents/Home}"
 ANDROID_SDK="${ANDROID_SDK:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
@@ -92,6 +93,17 @@ fi
 # 符号链接指向真实SDK（gradle fileTree 需要真实路径，脚本内已做 canonical 处理）
 ln -sfn "$SDK_ROOT" "$ANDROID_PROJ/dcloud-sdk"
 [[ -x "$HBX_CLI" ]] || die "未找到 HBuilderX CLI: $HBX_CLI"
+# HBuilderX 与离线SDK版本必须严格一致，否则打包能成功但安装后启动闪退
+HBX_VERSION="$("$HBX_CLI" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+HBX_MM="${HBX_VERSION%.*}"
+SDK_MM="$(unzip -p "$SDK_ROOT/SDK/libs/app-runtime-release.aar" assets/uni-app-x/hxversion.data 2>/dev/null |
+  grep -o '"uniRuntimeVersion":"[^"]*"' | head -1 | cut -d'"' -f4)"
+if [[ -n "$HBX_MM" && -n "$SDK_MM" && "$HBX_MM" != "$SDK_MM" ]]; then
+  die "HBuilderX($HBX_MM) 与离线SDK($SDK_MM) 版本不一致，安装后会启动闪退。
+     请下载配套SDK：https://doc.dcloud.net.cn/uni-app-x/native/download/android.html
+     或更新脚本里的 SDK_VERSION/SDK_URL 后执行：rm -rf \"$SDK_ROOT\" 再重跑"
+fi
+[[ -n "$SDK_MM" ]] && log "版本校验通过：HBuilderX $HBX_MM / 离线SDK $SDK_MM"
 [[ -d "$ANDROID_SDK" ]] || die "找不到 Android SDK: $ANDROID_SDK"
 export ANDROID_HOME="$ANDROID_SDK"
 BUILD_TOOLS="$(ls -1d "$ANDROID_SDK"/build-tools/*/ 2>/dev/null | sed 's#/$##' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"

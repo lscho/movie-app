@@ -116,17 +116,19 @@ function dispatchResult(json : string, options : CastOptions | null) : void {
 export function scanDevices(options : ScanOptions) : void {
 	ensureInit()
 	const timeout = (options.timeout != null && options.timeout! > 0) ? options.timeout! : 4000
+	const scanId = DlnaCastApi.prepareScan()
 
 	runIo(function() {
 		let json = '[]'
 		let errorMsg = ''
 		try {
-			json = DlnaCastApi.scanBlocking(timeout.toLong())
+			json = DlnaCastApi.scanBlocking(scanId, timeout.toLong())
 		} catch (e : any) {
 			errorMsg = e.message != null ? e.message! : '扫描异常'
 		}
 
 		UTSAndroid.getDispatcher("main").async(function(_) {
+			if (!DlnaCastApi.isCurrentScan(scanId)) return
 			if (errorMsg.length > 0) {
 				const res = { errCode: 1002, errMsg: errorMsg } as UtsCastResult
 				options.fail?.(res)
@@ -145,9 +147,7 @@ export function scanDiagnostics() : string {
 
 /** 停止扫描（释放组播锁与 Socket） */
 export function stopScan() : void {
-	runIo(function() {
-		DlnaCastApi.stopScan()
-	})
+	DlnaCastApi.stopScan()
 }
 
 /** 连接指定设备，解析其 AVTransport / RenderingControl 控制地址 */

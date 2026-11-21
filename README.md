@@ -100,7 +100,7 @@ native-android/ Android 本地打包工程（离线SDK通过符号链接接入�
   说明：uni-app x 不支持脱离 HBuilderX 编译，脚本会在其未运行时**后台隐藏拉起**（不弹窗不抢焦点），之后常驻复用。
 
 - **云打包**：发行 → 原生App-云打包（Android 已声明 VideoPlayer 模块）
-- **本地打包（离线）工程**：位于本仓库 `native-android/`，基于蒸汽模式离线 SDK 5.26（与本机 HBuilderX 版本严格一致），已配置 TV 入口与 m3u8 依赖，详见该目录下 README。SDK 本体不入库，经 `native-android/dcloud-sdk` 符号链接接入（`build-local.sh` 自动创建）。
+- **本地打包（离线）工程**：位于本仓库 `native-android/`，基于蒸汽模式离线 SDK 5.34（与本机 HBuilderX 版本严格一致），已配置 TV 入口与 m3u8 依赖，详见该目录下 README。SDK 本体不入库，经 `native-android/dcloud-sdk` 符号链接接入（`build-local.sh` 自动创建）。
 
 ## 电视（Android TV / 盒子）安装「应用不兼容」排查
 

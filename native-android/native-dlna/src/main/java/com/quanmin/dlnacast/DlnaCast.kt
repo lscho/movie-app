@@ -37,7 +37,8 @@ object DlnaCast {
     private val currentProfile = AtomicReference<DeviceProfile?>(null)
     private val currentDevice = AtomicReference<DlnaDevice?>(null)
 
-    @Volatile
+    private val scanLock = Any()
+    private var scanId = 0L
     private var discovery: SsdpDiscovery? = null
 
     /** 最近一次扫描的诊断信息（搜不到设备时用于定位是网卡、组播还是设备问题） */
@@ -55,34 +56,50 @@ object DlnaCast {
 
     // -------------------------------------------------------------- 扫描
 
-    /** 扫描局域网设备。阻塞调用，请在 io 线程执行（UTS 层已包好）。 */
-    fun scanBlocking(timeoutMs: Long): List<DlnaDevice> {
-        val ctx = appContext ?: run {
-            lastScanDiag = "appContext not initialized"
-            return emptyList()
-        }
-        val d = SsdpDiscovery(ctx)
-        discovery = d
-        return try {
-            val result = d.scan(timeoutMs)
-            lastScanDiag = d.diagnostics().let { diag ->
-                if (result.isEmpty()) diag else "found=${result.size}; $diag"
-            }
-            result
-        } catch (e: Throwable) {
-            lastScanDiag = "scan exception: " + (e.message ?: e.javaClass.simpleName)
-            emptyList()
-        } finally {
-            discovery = null
-        }
+    /** 提交 IO 任务前登记扫描，使 stopScan 也能取消尚未开始的任务。 */
+    fun prepareScan(): Long = synchronized(scanLock) {
+        discovery?.cancel()
+        discovery = appContext?.let(::SsdpDiscovery)
+        lastScanDiag = ""
+        ++scanId
     }
+
+    /** 扫描局域网设备。阻塞调用，请在 io 线程执行（UTS 层已包好）。 */
+    fun scanBlocking(id: Long, timeoutMs: Long): List<DlnaDevice> {
+        val d = synchronized(scanLock) {
+            if (id != scanId) return emptyList()
+            discovery ?: run {
+                lastScanDiag = "appContext not initialized"
+                return emptyList()
+            }
+        }
+        val (devices, diagnostics) = try {
+            val result = d.scan(timeoutMs)
+            val diag = d.diagnostics()
+            result to if (result.isEmpty()) diag else "found=${result.size}; $diag"
+        } catch (e: Exception) {
+            emptyList<DlnaDevice>() to ("scan exception: " + (e.message ?: e.javaClass.simpleName))
+        }
+        synchronized(scanLock) {
+            if (id == scanId) {
+                lastScanDiag = diagnostics
+                discovery = null
+            }
+        }
+        return devices
+    }
+
+    fun isCurrentScan(id: Long): Boolean = synchronized(scanLock) { id == scanId }
 
     /** 最近一次扫描的诊断信息，供 UI/日志排查 */
     fun scanDiagnostics(): String = lastScanDiag
 
     fun stopScan() {
-        discovery?.cancel()
-        discovery = null
+        synchronized(scanLock) {
+            ++scanId
+            discovery?.cancel()
+            discovery = null
+        }
     }
 
     // -------------------------------------------------------------- 连接

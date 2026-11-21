@@ -10,16 +10,6 @@
 				<text class="t-white player-title">{{vodName}}</text>
 				<text class="t-sub player-sub" v-if="curEpName.length > 0">{{curEpName}} · {{curSrcLabel}}</text>
 			</view>
-			<!-- 投屏：始终显示，投屏中高亮 -->
-			<view :class="casting ? 'player-cast player-cast-active' : 'player-cast'" hover-class="chip-hover"
-				@click="openCastPanel">
-				<text :class="casting ? 't-accent' : 't-sub'">{{casting ? '投屏中' : '投屏'}}</text>
-			</view>
-			<!-- 快速切下一集：单集影片不显示，最后一集时置灰 -->
-			<view :class="hasNext ? 'player-next' : 'player-next player-next-disabled'" hover-class="focusable-hover"
-				@click="playNextEp" v-if="episodes.length > 1">
-				<text :class="hasNext ? 't-accent' : 't-dim'">下一集</text>
-			</view>
 			<view class="player-switch" hover-class="chip-hover" @click="switchNextSource" v-if="sources.length > 1">
 				<text class="t-accent">换源</text>
 			</view>
@@ -33,18 +23,31 @@
 				<text class="t-accent player-cast-card-title flex1">正在投屏到 {{castDeviceName}}</text>
 				<text class="t-dim">{{castProgressText}}</text>
 			</view>
-			<text class="cast-ended-tip" v-if="castEnded">本集已播完，点上方「下一集」继续播放</text>
+			<text class="cast-ended-tip" v-if="castEnded">本集已播完，点视频上的「下一集」继续播放</text>
 		</view>
 
 		<!-- 播放器：拿到真实地址后才创建组件，避免空src初始化与早赋值竞态 -->
-		<view class="player-video player-video-empty" v-if="playUrl.length == 0">
-			<text class="t-dim">加载中…</text>
+		<view class="player-video-wrap">
+			<view class="player-video player-video-empty" v-if="playUrl.length == 0">
+				<text class="t-dim">加载中…</text>
+			</view>
+			<video id="player" class="player-video" v-if="playUrl.length > 0" :src="playUrl" autoplay controls
+				:poster="vodPic" object-fit="contain" show-center-play-btn :initial-time="initialTime"
+				@timeupdate="onTimeUpdate" @ended="onEnded" @error="onError" @loadedmetadata="onLoaded"
+				@play="onPlay" @controlstoggle="onControlsToggle">
+			</video>
+			<!-- 视频控制区快捷按钮：跟随原生控制条显示，覆盖在控制条上方 -->
+			<view class="video-quick row" v-if="playUrl.length > 0 && controlsVisible">
+				<view :class="hasNext ? 'video-quick-btn' : 'video-quick-btn video-quick-btn-disabled'"
+					hover-class="chip-hover" @click.stop="playNextEp" v-if="episodes.length > 1">
+					<text class="video-quick-text">下一集</text>
+				</view>
+				<view :class="casting ? 'video-quick-btn video-quick-btn-active' : 'video-quick-btn'"
+					hover-class="chip-hover" @click.stop="openCastPanel">
+					<text class="video-quick-text">{{casting ? '投屏中' : '投屏'}}</text>
+				</view>
+			</view>
 		</view>
-		<video id="player" class="player-video" v-if="playUrl.length > 0" :src="playUrl" autoplay controls
-			:poster="vodPic" object-fit="contain" show-center-play-btn
-			@timeupdate="onTimeUpdate" @ended="onEnded" @error="onError" @loadedmetadata="onLoaded"
-			@play="onPlay">
-		</video>
 
 		<!-- 信息与选集 -->
 		<scroll-view class="player-panel" direction="vertical">
@@ -170,7 +173,7 @@
 	import { HistoryItem } from '../../types/model.uts'
 
 	import { fetchVod } from '../../api/vod.uts'
-	import { pushHistory, saveProgress, getProgress, updateHistoryProgress } from '../../api/store.uts'
+	import { pushHistory, saveProgress, getProgress, updateHistoryProgress, getHistory } from '../../api/store.uts'
 
 	// DLNA 投屏插件：电视自己拉流，手机只下发地址与控制指令
 	import {
@@ -190,6 +193,8 @@
 	const playUrl = ref('')
 	const playError = ref(false)
 	const playErrMsg = ref('')
+	const initialTime = ref(0)          // 续播初始位置：交给 video 的 initial-time
+	const controlsVisible = ref(true)   // 原生控制条是否显示（同步视频上的快捷按钮）
 	let curPos = 0.0
 	let curDur = 0.0
 	let videoContext : VideoContext | null = null
@@ -201,6 +206,9 @@
 	let wantPos = 0.0            // 历史记录里的观看时间点：用于直接续播
 	let seekTo = -1.0
 	let currentStartPos = 0.0    // 本次起播的续播位置（写入历史用）
+	let resumeTarget = -1.0      // 期望的续播位置：用于校验 seek 是否真正生效
+	let seekRetries = 0
+	let lastSeekTry = 0
 	let lastSave = 0
 	let pendingSeek = false
 	let autoSwitching = false   // 正在自动换线路中
@@ -326,6 +334,11 @@
 		stopCastTimer()
 	})
 
+	onPageHide(() => {
+		// 切后台/被其他页面覆盖时也落一次进度，避免被系统回收后丢失时间点
+		saveCurrentState()
+	})
+
 	// 懒创建视频上下文：video 组件由 v-if 控制，挂载时机晚于 onReady
 	const ensureContext = () => {
 		if (videoContext == null) {
@@ -360,6 +373,13 @@
 			vodPic.value = v.pic
 			remark.value = v.remark
 			typeName.value = v.typeName
+			// 兜底：跳转参数缺失时直接读本地历史，保证续播不依赖 URL 参数
+			const h = findHistoryItem(vodKey)
+			if (h != null) {
+				if (wantFlag.length == 0) wantFlag = h.flag
+				// 历史里的时间点通常比 URL 参数新（列表数据可能滞后），取较大值
+				if (h.episodeIndex == wantEp && h.position > wantPos) wantPos = h.position
+			}
 			// 恢复历史记录里的线路（按 flag 匹配，避免线路顺序变化导致选错）
 			if (wantFlag.length > 0) {
 				const fi = findSourceIndexByFlag(wantFlag)
@@ -382,6 +402,15 @@
 		return -1
 	}
 
+	// 从本地历史中找当前影片（key 唯一）
+	const findHistoryItem = (key : string) : HistoryItem | null => {
+		const arr = getHistory()
+		for (let i = 0; i < arr.length; i++) {
+			if (arr[i].key == key) return arr[i]
+		}
+		return null
+	}
+
 	const startPlay = (ep : number, fromProgress : boolean, fixedPos : number) => {
 		const v = vod.value
 		if (v == null || v.sources.length == 0) return
@@ -390,6 +419,10 @@
 		epIdx.value = ep
 		seekTo = -1.0
 		currentStartPos = 0.0
+		resumeTarget = -1.0
+		seekRetries = 0
+		lastSeekTry = 0
+		initialTime.value = 0
 		let url = eps[ep].url
 		if (fromProgress) {
 			// 从历史点进来时 fixedPos 最准；没有则回落到本地进度记录
@@ -400,9 +433,13 @@
 				dur = p.duration
 				if (p.position > pos) pos = p.position
 			}
-			if (pos > 30 && (dur <= 0 || pos < dur - 60)) {
+			// 太靠片头（<10s）或已接近片尾（剩<30s）就不续播，从头开始
+			if (pos > 10 && (dur <= 0 || pos < dur - 30)) {
 				seekTo = pos
 				currentStartPos = pos
+				resumeTarget = pos
+				// initial-time 在组件创建/换源时最可靠，seek 作为二次兜底
+				initialTime.value = Math.floor(pos)
 			}
 		}
 		// 同一地址重试时加时间戳强制重载（不采用清空src的方式，避免原生播放器快速重建引发崩溃）
@@ -439,10 +476,11 @@
 	}
 
 	const onLoaded = (_ : UniVideoLoadedMetadataEvent) => {
-		// 元数据加载后跳转续播位置
+		// 元数据加载后跳转续播位置（initial-time 未生效时的兜底）
 		if (seekTo > 0) {
 			ensureContext()
 			pendingSeek = true
+			lastSeekTry = Date.now()
 			videoContext!.seek(Number(seekTo))
 			seekTo = -1.0
 		}
@@ -458,15 +496,42 @@
 		}
 	}
 
+	// 原生控制条显隐 → 同步视频上的快捷按钮
+	const onControlsToggle = (e : UniVideoControlsToggleEvent) => {
+		controlsVisible.value = e.detail.show
+	}
+
 	const onTimeUpdate = (e : UniVideoTimeUpdateEvent) => {
 		curPos = e.detail.currentTime
 		curDur = e.detail.duration
+		const now = Date.now()
+
+		// 校验续播是否生效：部分 HLS 流在 loadedmetadata 时还不可 seek，需要重试
+		if (resumeTarget > 0) {
+			if (Math.abs(e.detail.currentTime - resumeTarget) <= 3) {
+				// 已到目标位置
+				resumeTarget = -1.0
+				pendingSeek = false
+			} else if (e.detail.currentTime < 3 && seekRetries < 3 && now - lastSeekTry > 1200) {
+				// 还停在片头：再 seek 一次
+				seekRetries++
+				lastSeekTry = now
+				pendingSeek = true
+				ensureContext()
+				videoContext!.seek(resumeTarget)
+				return
+			} else if (e.detail.currentTime > 10) {
+				// 已经从片头正常播放了，放弃续播，避免反复跳转
+				resumeTarget = -1.0
+				pendingSeek = false
+			}
+		}
+
 		// 跳转期间不保存，避免把片头位置写进记录
 		if (pendingSeek) {
 			if (e.detail.currentTime > 5) pendingSeek = false
 			return
 		}
-		const now = Date.now()
 		// 每5秒保存一次进度（本地进度 + 历史时间点）
 		if (now - lastSave > 5000) {
 			lastSave = now
@@ -633,7 +698,6 @@
 	}
 
 	const startScan = () => {
-		stopScan()
 		scanning.value = true
 		scanDiag.value = ''
 		scanHint.value = '请确认手机与电视连接同一 Wi-Fi，且路由器未开启 AP 隔离'
@@ -984,34 +1048,41 @@
 		height: 72rpx;
 	}
 
-	/* 投屏按钮：始终显示，投屏中高亮 */
-	.player-cast {
-		width: 112rpx;
-		height: 72rpx;
-		border-radius: 36rpx;
-		background-color: #262b36;
-		align-items: center;
-		justify-content: center;
-		margin-right: 12rpx;
+	/* 视频容器：同层渲染，子视图可覆盖在原生播放器之上 */
+	.player-video-wrap {
+		position: relative;
+		width: 100%;
 	}
 
-	.player-cast-active {
+	/* 视频上的快捷按钮：跟随原生控制条显隐，覆盖在控制条上方 */
+	.video-quick {
+		position: absolute;
+		left: 24rpx;
+		bottom: 96rpx;
+		z-index: 10;
+	}
+
+	.video-quick-btn {
+		height: 60rpx;
+		padding: 0 26rpx;
+		margin-right: 16rpx;
+		border-radius: 30rpx;
+		background-color: rgba(0, 0, 0, 0.62);
+		align-items: center;
+		justify-content: center;
+	}
+
+	.video-quick-btn-active {
 		background-color: #16304f;
 	}
 
-	/* 下一集按钮：最后一集时置灰 */
-	.player-next {
-		width: 120rpx;
-		height: 72rpx;
-		border-radius: 36rpx;
-		background-color: #16304f;
-		align-items: center;
-		justify-content: center;
-		margin-right: 12rpx;
+	.video-quick-btn-disabled {
+		opacity: 0.45;
 	}
 
-	.player-next-disabled {
-		background-color: #1e222b;
+	.video-quick-text {
+		color: #ffffff;
+		font-size: 24rpx;
 	}
 
 	/* 投屏状态卡片（视频区域上方） */
