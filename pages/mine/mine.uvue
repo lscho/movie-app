@@ -14,6 +14,9 @@
 			<view class="mine-tab flex1" hover-class="chip-hover" @click="tab = 3">
 				<text :class="tab == 3 ? 't-accent' : 't-sub'">解析接口</text>
 			</view>
+			<view class="mine-tab flex1" hover-class="chip-hover" @click="tab = 4">
+				<text :class="tab == 4 ? 't-accent' : 't-sub'">设置</text>
+			</view>
 		</view>
 		<view class="divider"></view>
 
@@ -91,6 +94,26 @@
 					<text class="t-dim">恢复默认接口</text>
 				</view>
 			</view>
+
+			<!-- 设置 -->
+			<view v-if="tab == 4">
+				<view class="mine-tip">
+					<text class="t-dim">播放时长按视频画面即可按所选倍率快进，松开手指恢复正常速度</text>
+				</view>
+				<view class="card mine-setting">
+					<text class="t-main">长按快进倍率</text>
+					<view class="wrap mine-rate-list">
+						<view :class="fastForwardRate == r ? 'chip-active' : 'chip'" v-for="r in rateOptions" :key="r"
+							hover-class="chip-hover" @click="pickFastForwardRate(r)">
+							<text :class="fastForwardRate == r ? 't-accent' : 't-sub'">{{r}}x</text>
+						</view>
+					</view>
+					<text class="t-dim">当前长按倍速：{{fastForwardRate}}x（默认 {{defaultFastForwardRate}}x，可选 2x~8x）</text>
+				</view>
+				<view class="mine-tip">
+					<text class="t-dim">播放页进度条已针对长视频做精细拖动优化：拖动距离按比例放慢，拖动时上方会显示预览时间，松手后跳转</text>
+				</view>
+			</view>
 			<view class="mine-bottom-space"></view>
 		</scroll-view>
 	</view>
@@ -101,15 +124,20 @@
 	import { FavoriteItem } from '../../types/model.uts'
 	import { SourceApi } from '../../types/model.uts'
 	import { ParseApi } from '../../types/model.uts'
+	import { PlaySettings } from '../../types/model.uts'
 	import { getHistory, removeHistory, clearHistory, getFavorites,
 		getSources, saveSources, resetSources,
-		getParses, saveParses, resetParses } from '../../api/store.uts'
+		getParses, saveParses, resetParses,
+		getPlaySettings, savePlaySettings, DEFAULT_FAST_FORWARD_RATE } from '../../api/store.uts'
 
 	const tab = ref(0)
 	const history = ref<Array<HistoryItem>>(new Array<HistoryItem>())
 	const favorites = ref<Array<FavoriteItem>>(new Array<FavoriteItem>())
 	const sources = ref<Array<SourceApi>>(new Array<SourceApi>())
 	const parses = ref<Array<ParseApi>>(new Array<ParseApi>())
+	const fastForwardRate = ref(DEFAULT_FAST_FORWARD_RATE)
+	const rateOptions : Array<number> = [2, 3, 4, 5, 8]
+	const defaultFastForwardRate = DEFAULT_FAST_FORWARD_RATE
 
 	onLoad(() => {
 		refresh()
@@ -124,6 +152,7 @@
 		favorites.value = getFavorites()
 		sources.value = getSources()
 		parses.value = getParses()
+		fastForwardRate.value = getPlaySettings().fastForwardRate
 	}
 
 	const continueItem = (item : HistoryItem) => {
@@ -184,6 +213,11 @@
 	const resetParseCfg = () => {
 		resetParses()
 		refresh()
+	}
+
+	const pickFastForwardRate = (rate : number) => {
+		fastForwardRate.value = rate
+		savePlaySettings(new PlaySettings(rate))
 	}
 </script>
 
@@ -249,6 +283,16 @@
 	.mine-reset {
 		padding: 32rpx;
 		align-items: center;
+	}
+
+	.mine-setting {
+		margin-left: 32rpx;
+		margin-right: 32rpx;
+	}
+
+	.mine-rate-list {
+		margin-top: 20rpx;
+		margin-bottom: 4rpx;
 	}
 
 	.mine-bottom-space {

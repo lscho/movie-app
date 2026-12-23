@@ -1,5 +1,5 @@
 // 本地存储封装：历史 / 收藏 / 播放进度 / 配置
-import { HistoryItem, FavoriteItem, ProgressItem, SourceApi, ParseApi } from '../types/model.uts'
+import { HistoryItem, FavoriteItem, ProgressItem, SourceApi, ParseApi, PlaySettings } from '../types/model.uts'
 import { DEFAULT_SOURCES, DEFAULT_PARSES } from './config.uts'
 
 const KEY_HISTORY = 'app_history'
@@ -7,6 +7,10 @@ const KEY_FAVORITE = 'app_favorite'
 const KEY_PROGRESS = 'app_progress_'
 const KEY_SOURCES = 'app_sources'
 const KEY_PARSES = 'app_parses'
+const KEY_PLAY_SETTINGS = 'app_play_settings'
+
+// 长按快进默认倍率（Android 倍速有效区间 0.1 ~ 8）
+export const DEFAULT_FAST_FORWARD_RATE : number = 5
 
 // ---------- 历史 ----------
 export function getHistory() : Array<HistoryItem> {
@@ -137,4 +141,22 @@ export function enabledParses() : Array<ParseApi> {
 		if (all[i].enabled) result.push(all[i])
 	}
 	return result
+}
+
+// ---------- 播放设置 ----------
+export function getPlaySettings() : PlaySettings {
+	const raw = uni.getStorageSync(KEY_PLAY_SETTINGS)
+	if (raw == null) return new PlaySettings(DEFAULT_FAST_FORWARD_RATE)
+	const s = raw as string
+	if (s.length == 0) return new PlaySettings(DEFAULT_FAST_FORWARD_RATE)
+	const ps = JSON.parse(s) as PlaySettings
+	// 容错：字段缺失或越界（如旧版本数据）时回退默认值
+	if (!(ps.fastForwardRate >= 1.5 && ps.fastForwardRate <= 8)) {
+		return new PlaySettings(DEFAULT_FAST_FORWARD_RATE)
+	}
+	return ps
+}
+
+export function savePlaySettings(settings : PlaySettings) {
+	uni.setStorageSync(KEY_PLAY_SETTINGS, JSON.stringify(settings))
 }

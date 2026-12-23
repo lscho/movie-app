@@ -35,10 +35,63 @@
 		<view class="player-video player-video-empty" v-if="playUrl.length == 0">
 			<text class="t-dim">加载中…</text>
 		</view>
-		<video id="player" class="player-video" v-if="playUrl.length > 0" :src="playUrl" autoplay controls
-			:poster="vodPic" object-fit="contain" show-center-play-btn
+		<!-- 关闭内置控件，使用自定义控制层：内置进度条拖动一像素跨度过大且无法长按快进；
+			 控制层放在 video 子组件插槽内，可同时覆盖普通模式与全屏模式 -->
+		<video id="player" class="player-video" v-if="playUrl.length > 0" :src="playUrl" autoplay
+			:controls="false" :poster="vodPic" object-fit="contain" :show-center-play-btn="false"
+			:enable-progress-gesture="false" :enable-play-gesture="false"
 			@timeupdate="onTimeUpdate" @ended="onEnded" @error="onError" @loadedmetadata="onLoaded"
-			@play="onPlay">
+			@play="onPlay" @pause="onPause" @fullscreenchange="onFullscreenChange">
+			<view class="player-ctrl" v-if="!casting" @touchstart="onCtrlTouchGuard" @touchmove="onCtrlTouchGuard"
+				@touchend="onCtrlTouchGuard" @touchcancel="onCtrlTouchGuard" @click="onCtrlClickGuard">
+				<!-- 手势层：点击显隐控制栏，长按倍速快进 -->
+				<view class="player-gesture" @touchstart="onGestureTouchStart" @touchmove="onGestureTouchMove"
+					@touchend="onGestureTouchEnd" @touchcancel="onGestureTouchCancel"></view>
+
+				<!-- 暂停时的中央播放按钮 -->
+				<view class="player-center-btn" v-if="!playing" @click="onCenterPlayClick">
+					<text class="player-center-icon">▶</text>
+				</view>
+
+				<!-- 长按快进提示 -->
+				<view class="player-tip-wrap" v-if="fastForwarding">
+					<view class="player-tip-pill">
+						<text class="player-tip-main">快进中 {{fastForwardRate}}x</text>
+						<text class="player-tip-sub">松开恢复 1x</text>
+					</view>
+				</view>
+
+				<!-- 拖动进度条预览 -->
+				<view class="player-tip-wrap" v-if="seekDragging">
+					<view class="player-tip-pill">
+						<text class="player-tip-main">{{seekPreviewText}}</text>
+						<text class="player-tip-sub">精细拖动中，松开跳转</text>
+					</view>
+				</view>
+
+				<!-- 底部控制栏：全宽进度条 + 播放/全屏 -->
+				<view :class="fullscreen ? 'player-ctrl-bar player-ctrl-bar-fs' : 'player-ctrl-bar'" v-if="controlsVisible">
+					<view class="player-seek" id="player-seek" ref="seekTrackRef" @touchstart="onSeekTouchStart"
+						@touchmove="onSeekTouchMove" @touchend="onSeekTouchEnd" @touchcancel="onSeekTouchCancel">
+						<view class="player-seek-rail">
+							<view class="player-seek-played" :style="seekFillStyle"></view>
+						</view>
+						<view class="player-seek-thumb-wrap" :style="seekThumbStyle">
+							<view :class="seekDragging ? 'player-seek-thumb player-seek-thumb-active' : 'player-seek-thumb'"></view>
+						</view>
+					</view>
+					<view class="player-ctrl-row">
+						<view class="player-ctrl-pill" hover-class="chip-hover" @click="onPlayBtnClick">
+							<text class="player-ctrl-pill-text">{{playing ? '暂停' : '播放'}}</text>
+						</view>
+						<text class="player-ctrl-time">{{ctrlTimeText}}</text>
+						<view class="flex1"></view>
+						<view class="player-ctrl-pill" hover-class="chip-hover" @click="onFullscreenBtnClick">
+							<text class="player-ctrl-pill-text">{{fullscreen ? '退出' : '全屏'}}</text>
+						</view>
+					</view>
+				</view>
+			</view>
 		</video>
 
 		<!-- 信息与选集 -->
@@ -165,7 +218,7 @@
 	import { HistoryItem } from '../../types/model.uts'
 
 	import { fetchVod } from '../../api/vod.uts'
-	import { pushHistory, saveProgress, getProgress } from '../../api/store.uts'
+	import { pushHistory, saveProgress, getProgress, getPlaySettings } from '../../api/store.uts'
 
 	// DLNA 投屏插件：电视自己拉流，手机只下发地址与控制指令
 	import {
@@ -185,8 +238,8 @@
 	const playUrl = ref('')
 	const playError = ref(false)
 	const playErrMsg = ref('')
-	let curPos = 0.0
-	let curDur = 0.0
+	const curPos = ref(0.0)
+	const curDur = ref(0.0)
 	let videoContext : VideoContext | null = null
 	let apiBase = ''
 	let vodId = ''
@@ -200,6 +253,38 @@
 	let pageReady = false       // 页面渲染就绪标志
 	let pendingUrl = ''         // 就绪前挂起的播放地址
 	const statusBarH = ref(44)
+
+	// ---------- 自定义播放控制状态 ----------
+	// 进度条精细拖动：手指每滑 1px 最多改变的秒数（长视频按此限速，避免一划跳过几分钟）
+	const MAX_SEEK_SEC_PER_PX = 1.5
+	// 手指落在滑块附近该距离（px）内视为“拖住滑块”，从当前进度开始微调
+	const SEEK_THUMB_HIT_PX = 44.0
+	// 长按多久触发快进（ms）
+	const LONG_PRESS_MS = 350
+	// 长按期间手指允许的抖动范围（px），超过即取消长按
+	const PRESS_MOVE_SLOP = 14.0
+	const playing = ref(false)
+	const fullscreen = ref(false)
+	const controlsVisible = ref(true)
+	const fastForwarding = ref(false)
+	const fastForwardRate = ref(5.0)
+	const seekDragging = ref(false)
+	const seekPreview = ref(0.0)
+	const seekTrackRef = ref<UniElement | null>(null)
+	let hideCtrlTimer = -1
+	let pressTimer = -1
+	let pressStartX = 0.0
+	let pressStartY = 0.0
+	let pressMoved = false
+	let pressTriggered = false
+	let seekTrackW = 240.0
+	let seekTrackLeft = 0.0
+	let seekDragSecPerPx = 0.0
+	let seekDragStartX = 0.0
+	let seekDragStartTime = 0.0
+	let pendingUiSeek = false
+	let pendingUiSeekTarget = 0.0
+	let pendingUiSeekAt = 0
 
 	// ---------- 投屏状态 ----------
 	const casting = ref(false)                                    // 投屏模式
@@ -254,6 +339,36 @@
 		return `${padTime(m)}:${padTime(ss)}`
 	}
 
+	// ---------- 自定义控制层展示用计算属性 ----------
+	const uiPos = computed((): number => {
+		return seekDragging.value ? seekPreview.value : curPos.value
+	})
+
+	const uiRatio = computed((): number => {
+		const dur = curDur.value
+		if (dur <= 0) return 0.0
+		let r = uiPos.value / dur
+		if (r < 0) r = 0.0
+		if (r > 1) r = 1.0
+		return r
+	})
+
+	const seekFillStyle = computed((): string => {
+		return `transform: scaleX(${uiRatio.value})`
+	})
+
+	const seekThumbStyle = computed((): string => {
+		return `transform: translateX(${uiRatio.value * 100}%)`
+	})
+
+	const ctrlTimeText = computed((): string => {
+		return `${formatTime(uiPos.value)} / ${formatTime(curDur.value)}`
+	})
+
+	const seekPreviewText = computed((): string => {
+		return `${formatTime(seekPreview.value)} / ${formatTime(curDur.value)}`
+	})
+
 	const castPlayLabel = computed((): string => {
 		const st = castStatus.value
 		if (st != null && st.state == 'PLAYING') return '暂停'
@@ -288,7 +403,21 @@
 		srcIdx.value = Number(s)
 		vodKey = `${apiBase}|${vodId}`
 		statusBarH.value = uni.getWindowInfo().statusBarHeight
+		fastForwardRate.value = getPlaySettings().fastForwardRate
 		loadData()
+	})
+
+	onPageShow(() => {
+		// 从「我的 → 设置」返回播放页时同步最新的长按快进倍率
+		fastForwardRate.value = getPlaySettings().fastForwardRate
+	})
+
+	onPageHide(() => {
+		// 页面隐藏：中断长按快进并清理定时器，避免倍速遗留
+		clearHideCtrlTimer()
+		clearPressTimer()
+		seekDragging.value = false
+		stopFastForward(false)
 	})
 
 	onReady(() => {
@@ -302,9 +431,12 @@
 	})
 
 	onUnload(() => {
-		// 页面退出：停扫描、停轮询。不断开设备——电视继续播放，手机侧随时可以关闭
+		// 页面退出：停扫描、停轮询、清理交互定时器。不断开设备——电视继续播放，手机侧随时可以关闭
 		stopScan()
 		stopCastTimer()
+		clearHideCtrlTimer()
+		clearPressTimer()
+		if (fastForwarding.value) fastForwarding.value = false
 	})
 
 	// 懒创建视频上下文：video 组件由 v-if 控制，挂载时机晚于 onReady
@@ -318,6 +450,17 @@
 		playUrl.value = url
 		playError.value = false
 		playErrMsg.value = ''
+		// 新地址：重置控制层与交互状态
+		curPos.value = 0.0
+		curDur.value = 0.0
+		playing.value = false
+		fastForwarding.value = false
+		seekDragging.value = false
+		controlsVisible.value = true
+		pendingSeek = false
+		pendingUiSeek = false
+		clearHideCtrlTimer()
+		clearPressTimer()
 		recordHistory(url)
 		// 视频组件随 v-if 挂载后创建上下文并显式起播（部分设备 autoplay 不生效）
 		setTimeout(() => {
@@ -397,6 +540,7 @@
 		if (seekTo > 0) {
 			ensureContext()
 			pendingSeek = true
+			curPos.value = seekTo
 			videoContext!.seek(Number(seekTo))
 			seekTo = -1.0
 		}
@@ -406,20 +550,45 @@
 		// 播放成功：结束自动换线状态；当前线路视为可用，清空试线记录
 		autoSwitching = false
 		triedSrc = []
+		playing.value = true
+		if (!fastForwarding.value) {
+			// 换集/续播后确保回到 1x（部分播放器会把倍速带到下一个视频）
+			ensureContext()
+			videoContext!.playbackRate(1.0)
+		}
+		showControlsTemporarily()
 		// 投屏中本地不允许出声：误触起播则立即按下暂停（不销毁组件）
 		if (casting.value && videoContext != null) {
 			videoContext!.pause()
 		}
 	}
 
+	const onPause = (_ : UniEvent) => {
+		playing.value = false
+		stopFastForward(false)
+		clearHideCtrlTimer()
+		controlsVisible.value = true
+	}
+
+	const onFullscreenChange = (e : UniVideoFullScreenChangeEvent) => {
+		fullscreen.value = e.detail.fullScreen
+		showControlsTemporarily()
+	}
+
 	const onTimeUpdate = (e : UniVideoTimeUpdateEvent) => {
-		curPos = e.detail.currentTime
-		curDur = e.detail.duration
-		// 跳转期间不保存，避免把片头位置写进记录
+		curDur.value = e.detail.duration
+		// 续播跳转期间不更新进度条、不保存，避免把片头位置写进记录
 		if (pendingSeek) {
 			if (e.detail.currentTime > 5) pendingSeek = false
 			return
 		}
+		// 手动拖动后等待 seek 生效，期间忽略旧位置的 timeupdate，避免进度条闪回
+		if (pendingUiSeek) {
+			const landed = Math.abs(e.detail.currentTime - pendingUiSeekTarget) <= 2.5
+			if (!landed && Date.now() - pendingUiSeekAt < 2500) return
+			pendingUiSeek = false
+		}
+		curPos.value = e.detail.currentTime
 		const now = Date.now()
 		// 每5秒保存一次进度
 		if (now - lastSave > 5000) {
@@ -429,9 +598,14 @@
 	}
 
 	const onEnded = (_ : UniEvent) => {
+		playing.value = false
+		fastForwarding.value = false
+		seekDragging.value = false
+		clearHideCtrlTimer()
+		controlsVisible.value = true
 		// 假ended防护：流异常中断时 currentTime 远小于 duration，此时按错误处理，
 		// 否则会疯狂循环"自动下一集"导致页面被冲垮
-		if (curDur > 0 && curPos < curDur - 20) {
+		if (curDur.value > 0 && curPos.value < curDur.value - 20) {
 			handlePlayFailure('播放流中断')
 			return
 		}
@@ -444,6 +618,11 @@
 	}
 
 	const onError = (e : UniVideoErrorEvent) => {
+		playing.value = false
+		fastForwarding.value = false
+		seekDragging.value = false
+		clearHideCtrlTimer()
+		controlsVisible.value = true
 		handlePlayFailure(`错误码${e.detail.errCode}`)
 	}
 
@@ -521,6 +700,252 @@
 
 	const goBack = () => {
 		uni.navigateBack()
+	}
+
+	// ==================== 自定义播放控制 ====================
+
+	const clearHideCtrlTimer = () => {
+		if (hideCtrlTimer >= 0) {
+			clearTimeout(hideCtrlTimer)
+			hideCtrlTimer = -1
+		}
+	}
+
+	const scheduleCtrlAutoHide = () => {
+		clearHideCtrlTimer()
+		if (!playing.value || seekDragging.value || fastForwarding.value) return
+		hideCtrlTimer = setTimeout(() => {
+			hideCtrlTimer = -1
+			if (playing.value && !seekDragging.value && !fastForwarding.value) {
+				controlsVisible.value = false
+			}
+		}, 3500)
+	}
+
+	const showControlsTemporarily = () => {
+		controlsVisible.value = true
+		scheduleCtrlAutoHide()
+	}
+
+	const clearPressTimer = () => {
+		if (pressTimer >= 0) {
+			clearTimeout(pressTimer)
+			pressTimer = -1
+		}
+	}
+
+	const togglePlay = () => {
+		ensureContext()
+		if (playing.value) {
+			videoContext!.pause()
+		} else {
+			// 播完后再点播放：先回到起点
+			if (curDur.value > 0 && curPos.value >= curDur.value - 1) {
+				curPos.value = 0.0
+				videoContext!.seek(0)
+			}
+			videoContext!.play()
+		}
+		showControlsTemporarily()
+	}
+
+	const onCenterPlayClick = (_ : UniPointerEvent) => {
+		togglePlay()
+	}
+
+	const onPlayBtnClick = (_ : UniPointerEvent) => {
+		togglePlay()
+	}
+
+	const onFullscreenBtnClick = (_ : UniPointerEvent) => {
+		ensureContext()
+		if (fullscreen.value) {
+			videoContext!.exitFullScreen()
+		} else {
+			videoContext!.requestFullScreen()
+		}
+		showControlsTemporarily()
+	}
+
+	// 控制层根节点兜底阻止冒泡，避免触摸/点击落到 video 内置手势与双击逻辑上
+	const onCtrlTouchGuard = (e : UniTouchEvent) => {
+		e.stopPropagation()
+	}
+
+	const onCtrlClickGuard = (e : UniPointerEvent) => {
+		e.stopPropagation()
+	}
+
+	// ---------- 长按倍速快进 ----------
+
+	const startFastForward = () => {
+		const rate = fastForwardRate.value
+		if (fastForwarding.value || !playing.value || casting.value || rate <= 1) return
+		// 先置状态再设倍速，避免播放事件里把倍速重置回 1x
+		fastForwarding.value = true
+		clearHideCtrlTimer()
+		controlsVisible.value = false
+		ensureContext()
+		videoContext!.playbackRate(rate)
+	}
+
+	const stopFastForward = (showCtrl : boolean) => {
+		if (!fastForwarding.value) return
+		fastForwarding.value = false
+		ensureContext()
+		videoContext!.playbackRate(1.0)
+		if (showCtrl) {
+			showControlsTemporarily()
+		}
+	}
+
+	const onGestureTouchStart = (e : UniTouchEvent) => {
+		e.stopPropagation()
+		clearPressTimer()
+		pressMoved = false
+		pressTriggered = false
+		if (e.touches.length == 0) return
+		const t = e.touches[0]
+		pressStartX = t.pageX
+		pressStartY = t.pageY
+		// 仅播放状态下响应长按快进
+		if (!playing.value || casting.value || fastForwardRate.value <= 1) return
+		pressTimer = setTimeout(() => {
+			pressTimer = -1
+			if (!pressMoved && playing.value && !casting.value) {
+				pressTriggered = true
+				startFastForward()
+			}
+		}, LONG_PRESS_MS)
+	}
+
+	const onGestureTouchMove = (e : UniTouchEvent) => {
+		e.stopPropagation()
+		// #ifndef APP-IOS
+		e.preventDefault()
+		// #endif
+		if (e.touches.length == 0) return
+		const t = e.touches[0]
+		if (Math.abs(t.pageX - pressStartX) > PRESS_MOVE_SLOP ||
+			Math.abs(t.pageY - pressStartY) > PRESS_MOVE_SLOP) {
+			pressMoved = true
+			if (!fastForwarding.value) clearPressTimer()
+		}
+	}
+
+	const onGestureTouchEnd = (e : UniTouchEvent) => {
+		e.stopPropagation()
+		clearPressTimer()
+		if (fastForwarding.value) {
+			stopFastForward(true)
+			return
+		}
+		if (!pressMoved && !pressTriggered) {
+			// 普通点击：切换控制栏显隐
+			if (controlsVisible.value && playing.value) {
+				controlsVisible.value = false
+				clearHideCtrlTimer()
+			} else {
+				showControlsTemporarily()
+			}
+		}
+	}
+
+	const onGestureTouchCancel = (e : UniTouchEvent) => {
+		e.stopPropagation()
+		clearPressTimer()
+		if (fastForwarding.value) stopFastForward(true)
+	}
+
+	// ---------- 进度条精细拖动 ----------
+
+	const clampTime = (v : number, dur : number) : number => {
+		if (v < 0) return 0.0
+		if (v > dur) return dur
+		return v
+	}
+
+	const measureSeekTrack = () => {
+		let w = 0.0
+		let left = 0.0
+		const el = seekTrackRef.value
+		if (el != null) {
+			const rect = el.getBoundingClientRect()
+			w = rect.width
+			left = rect.x
+		}
+		if (w <= 0) {
+			w = uni.getWindowInfo().windowWidth * 0.8
+		}
+		if (w <= 0) w = 240.0
+		seekTrackW = w
+		seekTrackLeft = left
+	}
+
+	const onSeekTouchStart = (e : UniTouchEvent) => {
+		e.stopPropagation()
+		const dur = curDur.value
+		if (dur <= 0 || e.touches.length == 0) return
+		const t = e.touches[0]
+		measureSeekTrack()
+		seekDragStartX = t.clientX
+		// 精细拖动：按轨道宽度换算每像素秒数并设上限，长视频不会再被轻轻一划跳过几分钟
+		let secPerPx = dur / seekTrackW
+		if (secPerPx > MAX_SEEK_SEC_PER_PX) secPerPx = MAX_SEEK_SEC_PER_PX
+		seekDragSecPerPx = secPerPx
+		// 按在滑块附近：从当前进度开始微调；按在轨道其他位置：从对应位置开始
+		const touchX = t.clientX - seekTrackLeft
+		let touchRatio = touchX / seekTrackW
+		if (touchRatio < 0) touchRatio = 0.0
+		if (touchRatio > 1) touchRatio = 1.0
+		const thumbX = uiRatio.value * seekTrackW
+		if (Math.abs(touchX - thumbX) <= SEEK_THUMB_HIT_PX) {
+			seekDragStartTime = curPos.value
+		} else {
+			seekDragStartTime = touchRatio * dur
+		}
+		seekPreview.value = seekDragStartTime
+		seekDragging.value = true
+		clearHideCtrlTimer()
+	}
+
+	const onSeekTouchMove = (e : UniTouchEvent) => {
+		e.stopPropagation()
+		// #ifndef APP-IOS
+		e.preventDefault()
+		// #endif
+		if (!seekDragging.value || e.touches.length == 0) return
+		const t = e.touches[0]
+		const dx = t.clientX - seekDragStartX
+		const target = clampTime(seekDragStartTime + dx * seekDragSecPerPx, curDur.value)
+		seekPreview.value = Math.floor(target)
+	}
+
+	const commitSeek = (target : number) => {
+		const t = Math.floor(clampTime(target, curDur.value))
+		if (Math.abs(t - curPos.value) < 1) return
+		ensureContext()
+		// 先同步 UI，并暂缓下一次 timeupdate 回写，避免 seek 生效前进度条闪回旧位置
+		curPos.value = t
+		pendingUiSeek = true
+		pendingUiSeekTarget = t
+		pendingUiSeekAt = Date.now()
+		videoContext!.seek(t)
+	}
+
+	const onSeekTouchEnd = (e : UniTouchEvent) => {
+		e.stopPropagation()
+		if (!seekDragging.value) return
+		seekDragging.value = false
+		commitSeek(seekPreview.value)
+		showControlsTemporarily()
+	}
+
+	const onSeekTouchCancel = (e : UniTouchEvent) => {
+		e.stopPropagation()
+		if (!seekDragging.value) return
+		seekDragging.value = false
+		showControlsTemporarily()
 	}
 
 	// ==================== 投屏 ====================
@@ -706,8 +1131,8 @@
 			if (!castProgressDragging) castSliderPos.value = status.position
 			if (status.duration > 0) {
 				castDur.value = status.duration
-			} else if (curDur > 0 && castDur.value <= 0) {
-				castDur.value = curDur   // 电视没给时长时用本地元数据兜底
+			} else if (curDur.value > 0 && castDur.value <= 0) {
+				castDur.value = curDur.value   // 电视没给时长时用本地元数据兜底
 			}
 			if (!castVolumeDragging) castVolume.value = Math.floor(status.volume)
 		})
@@ -717,9 +1142,9 @@
 	const castTogglePlay = () => {
 		if (!casting.value) return
 		const st = castStatus.value
-		const playing = st != null && st.state == 'PLAYING'
+		const castPlaying = st != null && st.state == 'PLAYING'
 		const opts = castOpts()
-		if (playing) {
+		if (castPlaying) {
 			pause(opts)
 		} else {
 			resume(opts)
@@ -802,6 +1227,10 @@
 		}
 		ensureContext()
 		if (pos > 0) {
+			curPos.value = pos
+			pendingUiSeek = true
+			pendingUiSeekTarget = pos
+			pendingUiSeekAt = Date.now()
 			videoContext!.seek(pos)
 		}
 		videoContext!.play()
@@ -948,6 +1377,175 @@
 	.player-video-empty {
 		align-items: center;
 		justify-content: center;
+	}
+
+	/* ---------- 自定义控制层（覆盖在视频上，普通/全屏通用） ---------- */
+	.player-ctrl {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+	}
+
+	.player-gesture {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+	}
+
+	.player-center-btn {
+		position: absolute;
+		left: 50%;
+		top: 50%;
+		width: 112rpx;
+		height: 112rpx;
+		margin-left: -56rpx;
+		margin-top: -56rpx;
+		border-radius: 56rpx;
+		background-color: rgba(0, 0, 0, 0.55);
+		align-items: center;
+		justify-content: center;
+	}
+
+	.player-center-icon {
+		color: #ffffff;
+		font-size: 48rpx;
+		margin-left: 6rpx;
+	}
+
+	.player-tip-wrap {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 24rpx;
+		align-items: center;
+		pointer-events: none;
+	}
+
+	.player-tip-pill {
+		padding-left: 28rpx;
+		padding-right: 28rpx;
+		padding-top: 12rpx;
+		padding-bottom: 12rpx;
+		border-radius: 16rpx;
+		background-color: rgba(0, 0, 0, 0.72);
+		align-items: center;
+	}
+
+	.player-tip-main {
+		color: #ffffff;
+		font-size: 30rpx;
+		font-weight: bold;
+	}
+
+	.player-tip-sub {
+		color: #9aa0ab;
+		font-size: 22rpx;
+		margin-top: 4rpx;
+	}
+
+	.player-ctrl-bar {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		padding-left: 24rpx;
+		padding-right: 24rpx;
+		padding-top: 6rpx;
+		padding-bottom: 12rpx;
+		background-color: rgba(0, 0, 0, 0.55);
+	}
+
+	.player-ctrl-bar-fs {
+		padding-bottom: 40rpx;
+	}
+
+	.player-seek {
+		position: relative;
+		height: 64rpx;
+	}
+
+	.player-seek-rail {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 28rpx;
+		height: 8rpx;
+		border-radius: 4rpx;
+		background-color: rgba(255, 255, 255, 0.28);
+		overflow: hidden;
+	}
+
+	.player-seek-played {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 8rpx;
+		border-radius: 4rpx;
+		background-color: #3d9bff;
+		transform-origin: left center;
+	}
+
+	.player-seek-thumb-wrap {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 64rpx;
+		overflow: visible;
+	}
+
+	.player-seek-thumb {
+		position: absolute;
+		left: 0;
+		top: 18rpx;
+		width: 28rpx;
+		height: 28rpx;
+		border-radius: 14rpx;
+		margin-left: -14rpx;
+		background-color: #ffffff;
+	}
+
+	.player-seek-thumb-active {
+		position: absolute;
+		left: 0;
+		top: 12rpx;
+		width: 40rpx;
+		height: 40rpx;
+		border-radius: 20rpx;
+		margin-left: -20rpx;
+		background-color: #ffffff;
+	}
+
+	.player-ctrl-row {
+		flex-direction: row;
+		align-items: center;
+		height: 56rpx;
+	}
+
+	.player-ctrl-pill {
+		height: 52rpx;
+		padding-left: 22rpx;
+		padding-right: 22rpx;
+		border-radius: 26rpx;
+		background-color: #262b36;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.player-ctrl-pill-text {
+		color: #e8eaee;
+		font-size: 24rpx;
+	}
+
+	.player-ctrl-time {
+		color: #c7cbd4;
+		font-size: 22rpx;
+		margin-left: 16rpx;
 	}
 
 	.player-panel {
