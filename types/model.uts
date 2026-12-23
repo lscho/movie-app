@@ -109,3 +109,11 @@ export class ProgressItem {
 		this.updateTime = Date.now()
 	}
 }
+
+// 播放器设置
+export class PlaySettings {
+	fastForwardRate : number = 5  // 长按快进倍率（倍）
+	constructor(fastForwardRate : number = 5) {
+		this.fastForwardRate = fastForwardRate
+	}
+}
